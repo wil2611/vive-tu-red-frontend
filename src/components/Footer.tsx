@@ -1,9 +1,11 @@
 ﻿import Link from "next/link";
 import Image from "next/image";
+import { recorridoHref } from "@/app/sobre/recorrido.data";
 
 const exploreLinks = [
   { label: "Inicio", href: "/" },
   { label: "Sobre el proyecto", href: "/sobre" },
+  { label: "Lo que hemos hecho", href: recorridoHref },
 ];
 
 const resourceLinks = [

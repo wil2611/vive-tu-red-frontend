@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
-import HomeNewsSection from "@/components/HomeNewsSection";
+import { recorridoHref, recorridoPreviews } from "./sobre/recorrido.data";
+import recorridoStyles from "./sobre/recorrido.module.css";
 
 const bulletPoints = [
   {
@@ -118,9 +119,6 @@ export default function HomePage() {
       </div>
       </section>
 
-      {/* ── Noticias ── */}
-      <HomeNewsSection />
-
       {/* ── Redes (introducción) ── */}
       <section className="section-cream">
       <div className="container redes-section-container">
@@ -226,6 +224,25 @@ export default function HomePage() {
       </div>
       </section>
 
+      <section className="section-cream" aria-labelledby="noticias">
+        <div className={`container ${recorridoStyles.homeSection}`}>
+          <div className="accent-bar" aria-hidden="true" />
+          <h2 id="noticias" className={recorridoStyles.title}>Noticias de #ViveTuRed</h2>
+          <div className={recorridoStyles.homeGrid}>
+            {recorridoPreviews.map((item) => (
+              <Link key={item.id} href={`/sobre#${item.id}`} className={recorridoStyles.preview}>
+                <Image src={item.icon} alt="" width={56} height={56} className={recorridoStyles.previewIcon} />
+                <div>
+                  <h3>{item.title}</h3>
+                  <p>{item.description}</p>
+                </div>
+                <span className={recorridoStyles.previewArrow} aria-hidden="true">→</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* ── CTA final ── */}
       <section className="section-soft">
       <div className="container cta-section-container">
@@ -240,8 +257,8 @@ export default function HomePage() {
           </p>
           <div className="cta-actions">
             <Link
-              className="btn btn-primary"
-              href="/sobre"
+              className="btn btn-secondary"
+              href={recorridoHref}
             >
               Ver investigación
             </Link>

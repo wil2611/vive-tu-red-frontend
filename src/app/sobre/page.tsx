@@ -9,6 +9,7 @@ import {
   type TeamMember,
 } from "@/lib/api";
 import styles from "./page.module.css";
+import RecorridoSection from "./RecorridoSection";
 import { specificObjectives } from "./sobre.data";
 
 type TeamRole = {
@@ -198,6 +199,8 @@ export default function SobrePage() {
           </div>
         </div>
       </section>
+
+      <RecorridoSection />
 
       <section className="section-cream">
         <div className={`container ${styles.sectionContainer}`}>
