@@ -1,1007 +1,482 @@
 "use client";
 
-import Image from "next/image";
-import { useState, useMemo, useCallback, useRef, useEffect } from "react";
-import styles from "./page.module.css";
-import {
-  createInitialGeneralInfo,
-  createInitialSupportFunctions,
-  defaultSupportFunctions,
-  getRelationColor,
-  heroNotes,
-  MAX_PEOPLE,
-  NodeIcon,
-  relationTypes,
-  steps,
-  supportLabels,
-  type GeneralInfo,
-  type Person,
-  type SupportFunctions,
-} from "./redes.data";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { createInitialSupportFunctions, getRelationColor, getRelationLabel, MAX_PEOPLE, relationTypes, supportLabels, supportQuestions, type GeneralInfo, type Person } from "./redes.data";
+import { contactLabels, emptyDraft, networkPairs, parseDraft, removePerson, summarize, supportCount, type NetworkDraft, type NetworkPerson, type PairAnswer } from "./network-model";
+import NetworkGraph from "./NetworkGraph";
 import { recordInteraction } from "@/lib/analytics/tracker";
+import ui from "./visualizer.module.css";
 
-type RedesVisualizerProps = {
-  showIntro?: boolean;
+const freshPerson = (): Person => ({ name: "", age: "", sex: "", relationType: "", relationOther: "", residence: "", universityContext: null, supportFunctions: createInitialSupportFunctions() });
+type Confirmation = { title: string; message: string; button: string; action: () => void };
+type HistoryDraft = {
+  draft: NetworkDraft;
+  step: number;
+  personForm: Person;
+  editingId: string | null;
+  formDirty: boolean;
+  supportId: string;
+  connectionId: string;
+  pendingOnly: boolean;
+  saved: string;
+  tracked: boolean;
 };
 
-export default function RedesVisualizer({ showIntro = true }: RedesVisualizerProps) {
+// Keep unfinished work in the current document's memory across client-side navigation.
+const historyDrafts = new Map<string, HistoryDraft>();
+const stepNames = ["Información general", "Mis personas", "Cómo me apoyan", "Quiénes se conocen", "Mi resultado"];
+const stepLabels = ["Sobre ti", "Personas", "Apoyos", "Conexiones", "Resultado"];
+const connectionAnswers = [
+  { value: "yes", label: "Sí" },
+  { value: "no", label: "No" },
+  { value: "unknown", label: "No lo sé" },
+  { value: "", label: "Pendiente" },
+] as const;
+
+type Choice = { value: string; label: string; color?: string };
+const unspecified = { value: "", label: "Sin indicar" };
+const relationChoices: Choice[] = [
+  ...relationTypes.map(({ value }) => ({ value, label: value === "Otra" ? value : getRelationLabel({ relationType: value, relationOther: "" }), color: getRelationColor(value) })),
+  unspecified,
+];
+const generalSexChoices = [...["Masculino", "Femenino", "Otro"].map((value) => ({ value, label: value })), unspecified];
+const residenceChoices = [...["Barranquilla", "Otra ciudad", "Otro país"].map((value) => ({ value, label: value })), unspecified];
+const universityChoices = [{ value: "true", label: "Sí" }, { value: "false", label: "No" }, unspecified];
+
+function ChoiceGroup({ name, label, value, options, onChange }: {
+  name: string; label: string; value: string; options: Choice[]; onChange: (value: string) => void;
+}) {
+  return <fieldset className={ui.fieldset}>
+    <legend>{label}</legend>
+    <div className={ui.optionGroup}>{options.map((option) => (
+      <label key={option.value} data-answer={option.value}>
+        <input className={ui.srOnly} type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />
+        {option.color && <span className={ui.relationDot} style={{ backgroundColor: option.color }} />}
+        {option.label}
+      </label>
+    ))}</div>
+  </fieldset>;
+}
+
+function ConfirmDialog({ confirmation, onClose }: { confirmation: Confirmation | null; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (confirmation && !ref.current?.open) ref.current?.showModal();
+    if (!confirmation && ref.current?.open) ref.current?.close();
+  }, [confirmation]);
+  return <dialog ref={ref} className={ui.dialog} aria-labelledby="confirmation-title" aria-describedby="confirmation-description" onCancel={onClose} onClose={onClose}>
+    {confirmation && <><h2 id="confirmation-title">{confirmation.title}</h2><p id="confirmation-description">{confirmation.message}</p><div className={ui.actions}><button type="button" autoFocus onClick={onClose}>Cancelar</button><button type="button" className={ui.primary} onClick={() => { const action = confirmation.action; onClose(); action(); }}>{confirmation.button}</button></div></>}
+  </dialog>;
+}
+
+export default function RedesVisualizer({ showIntro = true }: { showIntro?: boolean }) {
+  const [draft, setDraft] = useState<NetworkDraft>(emptyDraft);
   const [step, setStep] = useState(1);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const hasTrackedNetworkCreatedRef = useRef(false);
-
-  /* General Info */
-  const [generalInfo, setGeneralInfo] = useState<GeneralInfo>(createInitialGeneralInfo);
-
-  /* People */
-  const [people, setPeople] = useState<Person[]>([]);
-
-  /* Form fields for adding a person */
-  const [formName, setFormName] = useState("");
-  const [formAge, setFormAge] = useState("");
-  const [formSex, setFormSex] = useState("");
-  const [formRelationType, setFormRelationType] = useState("Amigo");
-  const [formRelationOther, setFormRelationOther] = useState("");
-  const [formResidence, setFormResidence] = useState("Barranquilla");
-  const [formUniversityContext, setFormUniversityContext] = useState(false);
-  const [formSupport, setFormSupport] = useState<SupportFunctions>(createInitialSupportFunctions);
-
-  /* Adjacency matrix */
-  const [adjacency, setAdjacency] = useState<boolean[][]>([]);
-
-  /* Editing index */
-  const [editingIdx, setEditingIdx] = useState<number | null>(null);
-
-  const resetForm = useCallback(() => {
-    setFormName("");
-    setFormAge("");
-    setFormSex("");
-    setFormRelationType("Amigo");
-    setFormRelationOther("");
-    setFormResidence("Barranquilla");
-    setFormUniversityContext(false);
-    setFormSupport(createInitialSupportFunctions());
-    setEditingIdx(null);
-  }, []);
-
-  const addOrUpdatePerson = () => {
-    if (!formName.trim()) return;
-    const person: Person = {
-      name: formName.trim(),
-      age: formAge,
-      sex: formSex,
-      relationType: formRelationType,
-      relationOther: formRelationOther,
-      residence: formResidence,
-      universityContext: formUniversityContext,
-      supportFunctions: editingIdx !== null ? { ...formSupport } : { ...defaultSupportFunctions },
-    };
-
-    if (editingIdx !== null) {
-      const updated = [...people];
-      updated[editingIdx] = person;
-      setPeople(updated);
-    } else {
-      if (people.length >= MAX_PEOPLE) return;
-      setPeople((prev) => {
-        const newPeople = [...prev, person];
-        // Expand adjacency matrix
-        setAdjacency((prevAdj) => {
-          const n = newPeople.length;
-          const newAdj = prevAdj.map((row) => [...row, false]);
-          newAdj.push(new Array(n).fill(false));
-          return newAdj;
-        });
-        return newPeople;
-      });
-    }
-    resetForm();
-  };
-
-  const removePerson = (idx: number) => {
-    setPeople((prev) => prev.filter((_, i) => i !== idx));
-    setAdjacency((prev) => {
-      const newAdj = prev.filter((_, i) => i !== idx).map((row) => row.filter((_, j) => j !== idx));
-      return newAdj;
-    });
-    if (editingIdx === idx) {
-      resetForm();
-    } else if (editingIdx !== null && editingIdx > idx) {
-      setEditingIdx(editingIdx - 1);
-    }
-  };
-
-  const startEdit = (idx: number) => {
-    const p = people[idx];
-    setFormName(p.name);
-    setFormAge(p.age);
-    setFormSex(p.sex);
-    setFormRelationType(p.relationType);
-    setFormRelationOther(p.relationOther);
-    setFormResidence(p.residence);
-    setFormUniversityContext(p.universityContext);
-    setFormSupport({ ...p.supportFunctions });
-    setEditingIdx(idx);
-  };
-
-  const toggleAdjacency = (i: number, j: number) => {
-    setAdjacency((prev) => {
-      const newAdj = prev.map((row) => [...row]);
-      newAdj[i][j] = !newAdj[i][j];
-      newAdj[j][i] = !newAdj[j][i];
-      return newAdj;
-    });
-  };
-
-  const toggleSupportForPerson = (personIdx: number, key: keyof SupportFunctions) => {
-    setPeople((prev) => {
-      const updated = [...prev];
-      updated[personIdx] = {
-        ...updated[personIdx],
-        supportFunctions: {
-          ...updated[personIdx].supportFunctions,
-          [key]: !updated[personIdx].supportFunctions[key],
-        },
-      };
-      return updated;
-    });
-  };
-
-  /* Compute number of inter-person edges from adjacency */
-  const interEdges = useMemo(() => {
-    let count = 0;
-    for (let i = 0; i < adjacency.length; i++)
-      for (let j = i + 1; j < adjacency[i].length; j++)
-        if (adjacency[i][j]) count++;
-    return count;
-  }, [adjacency]);
-
-  /* Support count per person for weighting */
-  const supportCount = useCallback(
-    (p: Person) => Object.values(p.supportFunctions).filter(Boolean).length,
-    [],
-  );
-
-  /* Only people with at least 1 support function appear in the graph */
-  const graphPeople = useMemo(
-    () => people.filter((p) => supportCount(p) > 0),
-    [people, supportCount],
-  );
-
-  /* Map from graphPeople index to original people index (for adjacency lookups) */
-  const graphOriginalIndices = useMemo(
-    () => people.reduce<number[]>((acc, p, i) => { if (supportCount(p) > 0) acc.push(i); return acc; }, []),
-    [people, supportCount],
-  );
-
-  const graphNodePositions = useMemo(() => {
-    return graphPeople.map((p, i) => {
-      const angle = (2 * Math.PI * i) / graphPeople.length - Math.PI / 2;
-      const sc = supportCount(p);
-      const r = 18 + Math.min(sc, 7) * 2;
-      const baseDist = 75 + (7 - Math.min(sc, 7)) * 18;
-      // Allow at most half-node overflow while keeping labels reasonably visible.
-      const maxDistTop = 200 - r / 2;
-      const maxDistBottom = 400 - (200 + r / 2 + 12);
-      const dist = Math.min(baseDist, maxDistTop, maxDistBottom);
-      return {
-        x: 300 + Math.cos(angle) * dist,
-        y: 200 + Math.sin(angle) * dist,
-        r,
-      };
-    });
-  }, [graphPeople, supportCount]);
-
-  const activeRelations = useMemo(
-    () => Array.from(new Set(graphPeople.map((p) => p.relationType))),
-    [graphPeople],
-  );
-
-  const downloadGraph = useCallback(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const serializer = new XMLSerializer();
-    const graphBackground = "#ffffff";
-    const viewBox = svg.viewBox.baseVal;
-    const exportWidth = viewBox?.width ? viewBox.width : 540;
-    const exportHeight = viewBox?.height ? viewBox.height : 400;
-    const svgClone = svg.cloneNode(true) as SVGSVGElement;
-    svgClone.setAttribute("width", String(exportWidth));
-    svgClone.setAttribute("height", String(exportHeight));
-    if (!svgClone.getAttribute("viewBox")) {
-      svgClone.setAttribute("viewBox", `0 0 ${exportWidth} ${exportHeight}`);
-    }
-    // Embed the same white background used by the graph canvas.
-    const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    bg.setAttribute("width", String(exportWidth));
-    bg.setAttribute("height", String(exportHeight));
-    bg.setAttribute("fill", graphBackground);
-    svgClone.insertBefore(bg, svgClone.firstChild);
-    const svgStr = serializer.serializeToString(svgClone);
-    const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const img = new window.Image();
-    img.onload = () => {
-      const scale = 2;
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(exportWidth * scale);
-      canvas.height = Math.round(exportHeight * scale);
-      const ctx = canvas.getContext("2d")!;
-      ctx.scale(scale, scale);
-      ctx.drawImage(img, 0, 0, exportWidth, exportHeight);
-      URL.revokeObjectURL(url);
-      const link = document.createElement("a");
-      link.download = "mi-red-personal.png";
-      link.href = canvas.toDataURL("image/png");
-      link.click();
-    };
-    img.src = url;
-  }, []);
-
-  const completedSteps = useMemo(() => {
-    const s = new Set<number>();
-    if (generalInfo.sex && generalInfo.age) s.add(1);
-    if (people.length > 0) s.add(2);
-    if (people.some((p) => Object.values(p.supportFunctions).some(Boolean))) s.add(3);
-    if (adjacency.some((row) => row.some(Boolean))) s.add(4);
-    return s;
-  }, [generalInfo, people, adjacency]);
+  const [personForm, setPersonForm] = useState<Person>(freshPerson);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formDirty, setFormDirty] = useState(false);
+  const [supportId, setSupportId] = useState("");
+  const [connectionId, setConnectionId] = useState("");
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [nameError, setNameError] = useState("");
+  const [saved, setSaved] = useState("");
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [graphVersion, setGraphVersion] = useState(0);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const graphRef = useRef<HTMLElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const generalAgeRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const hasTracked = useRef(false);
+  const restorationReady = useRef(false);
+  const route = showIntro ? "/redes" : "/visualizador";
+  const stats = summarize(draft);
+  const serialized = JSON.stringify(draft);
+  const hasData = draft.people.length > 0 || draft.generalReviewed || Object.values(draft.generalInfo).some(Boolean);
+  const dirty = formDirty || (hasData && saved !== serialized);
+  const names = contactLabels(draft.people);
+  const supportPerson = draft.people.find((p) => p.id === supportId) ?? draft.people.find((p) => !p.supportReviewed) ?? draft.people[0];
+  const nextSupportPerson = draft.people.find((p) => p.id !== supportPerson?.id && !p.supportReviewed);
+  const nextAfterSupport = nextSupportPerson ? 3 : stats.pendingPairs > 0 ? 4 : 5;
+  const connectionPerson = draft.people.find((p) => p.id === connectionId) ?? draft.people[0];
+  const pairs = networkPairs(draft.people);
+  const connectionPairs = pairs.filter(({ a, b }) => a.id === connectionPerson?.id || b.id === connectionPerson?.id);
+  const pendingPairs = pairs.filter(({ key }) => !draft.connections[key]);
+  const pendingByPerson = new Map<string, number>();
+  for (const { a, b } of pendingPairs) {
+    pendingByPerson.set(a.id, (pendingByPerson.get(a.id) ?? 0) + 1);
+    pendingByPerson.set(b.id, (pendingByPerson.get(b.id) ?? 0) + 1);
+  }
+  const pendingForPerson = connectionPairs.filter(({ key }) => !draft.connections[key]);
+  const nextPending = pendingForPerson[0] ?? pendingPairs[0];
+  const resumeStep = stats.complete.findIndex((complete) => !complete) + 1;
+  const hasConnectionsStep = draft.people.length > 1;
+  const singlePair = stats.pairs === 1;
 
   useEffect(() => {
-    if (hasTrackedNetworkCreatedRef.current) return;
-    if (step < 4) return;
-    if (graphPeople.length === 0) return;
-
-    hasTrackedNetworkCreatedRef.current = true;
-    void recordInteraction({
-      type: "network_created",
-      targetType: "network",
-      metadata: {
-        nodes: graphPeople.length + 1,
-        edges: graphPeople.length + interEdges,
-      },
+    const frame = requestAnimationFrame(() => {
+      restorationReady.current = true;
+      const current = historyDrafts.get(route);
+      if (!current) return;
+      setDraft(current.draft);
+      setStep(current.step);
+      setPersonForm(current.personForm);
+      setEditingId(current.editingId);
+      setFormDirty(current.formDirty);
+      setSupportId(current.supportId);
+      setConnectionId(current.connectionId);
+      setPendingOnly(current.pendingOnly);
+      setSaved(current.saved);
+      hasTracked.current = current.tracked;
+      setNotice("Recuperamos tu borrador en esta pestaña.");
     });
-  }, [graphPeople.length, interEdges, step]);
+    return () => cancelAnimationFrame(frame);
+  }, [route]);
 
-  return (
-    <div>
-      {/* Hero */}
-      {showIntro && <section className={styles.heroSection}>
-        <div className="container">
-          <div className="redes-hero-shell">
-            <h1 className="redes-hero-title">
-              Visualiza tu <span>red de apoyo</span>
-            </h1>
-            <p className="redes-hero-desc">
-              Identifica y mapea las personas con las que cuentas para tratar tus asuntos personales.
-              Completa cada paso para construir una representación visual de tu red de apoyo.
-            </p>
+  useLayoutEffect(() => {
+    if (!restorationReady.current) return;
+    if (!dirty) {
+      historyDrafts.delete(route);
+      return;
+    }
+    historyDrafts.set(route, { draft, step, personForm, editingId, formDirty, supportId, connectionId, pendingOnly, saved, tracked: hasTracked.current });
+  }, [route, dirty, draft, step, personForm, editingId, formDirty, supportId, connectionId, pendingOnly, saved]);
 
-            <div className="redes-hero-notes" aria-label="Información importante de la herramienta">
-              {heroNotes.map((note) => (
-                <article key={note.title} className={`redes-hero-note redes-hero-note-${note.tone}`}>
-                  <h3>{note.title}</h3>
-                  <p>{note.desc}</p>
-                </article>
-              ))}
-            </div>
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    function guardLink(event: MouseEvent) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (!(link instanceof HTMLAnchorElement) || link.download || (link.target && link.target !== "_self")) return;
+      const url = new URL(link.href);
+      if (url.origin !== location.origin || url.pathname === location.pathname) return;
+      if (window.confirm("Tienes cambios sin guardar en tu red. ¿Quieres salir de todos modos?")) {
+        historyDrafts.delete(route);
+      } else {
+        event.preventDefault();
+      }
+    }
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", guardLink, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", guardLink, true);
+    };
+  }, [dirty, route]);
+
+  function resetPersonForm() { setPersonForm(freshPerson()); setEditingId(null); setFormDirty(false); setNameError(""); }
+  function focusStep(next: number) {
+    setStep(next); setError("");
+    requestAnimationFrame(() => { titleRef.current?.focus({ preventScroll: true }); titleRef.current?.scrollIntoView({ block: "start", behavior: "instant" }); });
+  }
+  function goTo(next: number) {
+    if (step === next || (step === 1 && generalAgeRef.current?.reportValidity() === false)) return;
+    const navigate = () => {
+      const current = step === 1 && !draft.generalReviewed ? { ...draft, generalReviewed: true } : draft;
+      if (current !== draft) setDraft(current);
+      if (next === 5) showResult(current);
+      else focusStep(next);
+    };
+    if (step === 2 && formDirty) {
+      setConfirmation({ title: "Hay una persona sin guardar", message: "Puedes cancelar y guardar sus datos. Si continúas, se descartarán solo los cambios de este formulario.", button: "Descartar y continuar", action: () => { resetPersonForm(); navigate(); } });
+    } else navigate();
+  }
+  function updateGeneral(field: keyof GeneralInfo, value: string) {
+    setDraft((d) => ({ ...d, generalReviewed: false, generalInfo: { ...d.generalInfo, [field]: value } }));
+  }
+  function updatePerson<K extends keyof Person>(field: K, value: Person[K]) {
+    setPersonForm((p) => ({ ...p, [field]: value })); setFormDirty(true);
+    if (field === "name") setNameError("");
+  }
+  function savePerson(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError(""); setNameError("");
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const continueToSupports = submitter instanceof HTMLButtonElement && submitter.value === "supports";
+    if (continueToSupports && !formDirty) {
+      resetPersonForm();
+      setSupportId("");
+      focusStep(3);
+      return;
+    }
+    if (!personForm.name.trim()) { setNameError("Escribe un nombre o apodo."); nameRef.current?.focus(); return; }
+    if (!editingId && draft.people.length >= MAX_PEOPLE) { setError("Ya registraste 30 personas. Puedes editar o eliminar una antes de agregar otra."); return; }
+    const existing = draft.people.find((p) => p.id === editingId);
+    const person: NetworkPerson = { ...personForm, name: personForm.name.trim(), id: existing?.id ?? crypto.randomUUID(), supportFunctions: existing?.supportFunctions ?? createInitialSupportFunctions(), supportReviewed: existing?.supportReviewed ?? false };
+    setDraft((d) => ({ ...d, people: existing ? d.people.map((p) => p.id === person.id ? person : p) : [...d.people, person] }));
+    resetPersonForm();
+    setNotice(existing ? `Cambios guardados para ${person.name}.` : `${person.name} se agregó a tu red.`);
+    if (continueToSupports) {
+      setSupportId("");
+      focusStep(3);
+    } else nameRef.current?.focus();
+  }
+  function editPerson(person: NetworkPerson) {
+    const edit = () => { setPersonForm({ ...person }); setEditingId(person.id); setFormDirty(false); setNameError(""); focusStep(2); requestAnimationFrame(() => nameRef.current?.focus()); };
+    if (formDirty) setConfirmation({ title: "Cambiar de persona", message: "Los cambios sin guardar de este formulario se descartarán.", button: "Continuar", action: edit });
+    else edit();
+  }
+  function answerSupport(id: string, key: keyof Person["supportFunctions"], checked: boolean) {
+    setDraft((d) => ({ ...d, people: d.people.map((p) => p.id === id ? { ...p, supportReviewed: false, supportFunctions: { ...p.supportFunctions, [key]: checked } } : p) }));
+  }
+  function confirmSupports() {
+    if (!supportPerson) return;
+    const updated = { ...draft, people: draft.people.map((p) => p.id === supportPerson.id ? { ...p, supportReviewed: true } : p) };
+    setDraft(updated);
+    if (nextSupportPerson) setSupportId(nextSupportPerson.id);
+    else if (pendingPairs.length) setConnectionId(pendingPairs[0].a.id);
+    if (nextAfterSupport === 5) showResult(updated);
+    else focusStep(nextAfterSupport);
+    setNotice(`Apoyos de ${supportPerson.name} confirmados.`);
+  }
+  function setConnection(key: string, answer: PairAnswer | "") {
+    setDraft((d) => { const connections = { ...d.connections }; if (answer) connections[key] = answer; else delete connections[key]; return { ...d, connections }; });
+  }
+  function focusConnection(key: string) {
+    requestAnimationFrame(() => {
+      const row = document.getElementById(`connection-${key}`);
+      row?.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+  }
+  function goToPendingConnection() {
+    if (!nextPending) return;
+    if (!pendingForPerson.length) setConnectionId(nextPending.a.id);
+    focusConnection(nextPending.key);
+  }
+  function showResult(result = draft) {
+    focusStep(5);
+    const summary = summarize(result);
+    if (summary.finished && !hasTracked.current) {
+      hasTracked.current = true;
+      void recordInteraction({ type: "network_created", targetType: "network", metadata: { nodes: result.people.length + 1, edges: result.people.length + summary.known } });
+    }
+  }
+  function saveFile() {
+    if (formDirty) { setError("Guarda o cancela primero los cambios de la persona que estás editando. Luego guarda el archivo de tu red."); return; }
+    if (generalAgeRef.current?.reportValidity() === false) return;
+    let contents: string;
+    try {
+      contents = JSON.stringify(parseDraft(serialized));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudieron guardar las respuestas.");
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = "mi-red-personal.json"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setSaved(serialized); setError(""); setNotice("Archivo preparado. Revisa tus descargas; podrás abrirlo aquí para continuar. Contiene tus nombres y respuestas.");
+  }
+  async function loadFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
+    try {
+      if (file.size > 1_000_000) throw new Error("El archivo supera el tamaño permitido (1 MB).");
+      const imported = parseDraft(await file.text());
+      const apply = () => {
+        const firstIncomplete = summarize(imported).complete.indexOf(false);
+        setDraft(imported);
+        setSaved(JSON.stringify(imported));
+        resetPersonForm();
+        setSupportId("");
+        setConnectionId(networkPairs(imported.people).find(({ key }) => !imported.connections[key])?.a.id ?? "");
+        setPendingOnly(false);
+        setGraphVersion((v) => v + 1);
+        hasTracked.current = firstIncomplete === -1;
+        setNotice("Red cargada.");
+        focusStep(firstIncomplete === -1 ? 5 : firstIncomplete + 1);
+      };
+      if (hasData || formDirty) setConfirmation({ title: "Reemplazar la red actual", message: "El archivo es válido. Al abrirlo se reemplazarán tus respuestas actuales. Cancela si necesitas guardarlas primero.", button: "Abrir archivo", action: apply });
+      else apply();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "No se pudo leer el archivo."); }
+  }
+  function restart() {
+    setConfirmation({ title: "¿Reiniciar toda la red?", message: "Se borrarán de esta página los datos generales, las personas y sus respuestas. Los archivos que ya descargaste se conservan.", button: "Reiniciar red", action: () => { setDraft(emptyDraft()); resetPersonForm(); setSupportId(""); setConnectionId(""); setPendingOnly(false); setSaved(""); setGraphVersion((v) => v + 1); hasTracked.current = false; setNotice("Puedes empezar una nueva red."); focusStep(1); } });
+  }
+  function viewGraph() { graphRef.current?.focus({ preventScroll: true }); graphRef.current?.scrollIntoView({ behavior: "instant", block: "start" }); }
+  function reviewPersonSupports(id: string) {
+    if (step === 1 && generalAgeRef.current?.reportValidity() === false) return;
+    if (step === 1) setDraft((current) => ({ ...current, generalReviewed: true }));
+    const review = () => { setSupportId(id); focusStep(3); };
+    if (step === 2 && formDirty) {
+      setConfirmation({ title: "Hay datos sin guardar", message: "Guarda los datos de la persona antes de revisar sus apoyos o descarta esos cambios.", button: "Descartar y revisar", action: () => { resetPersonForm(); review(); } });
+    } else review();
+  }
+
+  return <section className={showIntro ? `${ui.workspace} ${ui.embedded}` : ui.workspace} aria-label="Cuestionario de redes personales">
+      <div className={ui.shell}>
+        <header className={ui.intro}>
+          <div><span className={ui.eyebrow}>Vive Tu Red · Cuestionario de redes personales</span><h1>Construye tu red de apoyo</h1><p>Agrega personas, identifica cómo te apoyan y descubre cómo se conectan.</p></div>
+          <div className={ui.fileTools}>
+            <button type="button" onClick={() => fileRef.current?.click()}>Abrir red guardada</button>
+            {hasData && (step !== 5 || !draft.people.length) && <button type="button" onClick={saveFile}>Guardar respuestas</button>}
+            <input ref={fileRef} type="file" accept=".json,application/json" hidden aria-label="Abrir archivo de red" onChange={(e) => void loadFile(e)} />
           </div>
-        </div>
-      </section>}
-
-      {/* Main layout */}
-      <section className={showIntro ? "section-cream" : styles.standaloneSection}>
-        <div className={`container ${styles.mainContainer}`}>
-          <div className="redes-layout">
-            <div className="redes-layout-steps">
-              <div className="redes-steps">
-                {steps.map((s) => (
-                  <button
-                    type="button"
-                    key={s.id}
-                    className={`redes-step ${step === s.id ? "redes-step-active" : ""} ${completedSteps.has(s.id) ? "redes-step-done" : ""}`}
-                    onClick={() => setStep(s.id)}
-                    aria-label={s.label}
-                    aria-pressed={step === s.id}
-                  >
-                    <span className="redes-step-icon">{completedSteps.has(s.id) && step !== s.id ? "✓" : s.icon || String(s.id)}</span>
-                    <span className="redes-step-label">{s.label}</span>
-                  </button>
-                ))}
-              </div>
+        </header>
+        <nav className={ui.steps} aria-label="Pasos del cuestionario">
+          {stepLabels.map((label, index) => (
+            <button key={label} type="button" aria-current={step === index + 1 ? "step" : undefined} disabled={index === 3 ? !hasConnectionsStep : index >= 2 && !draft.people.length} onClick={() => goTo(index + 1)}>
+              <span className={ui.stepNumber} aria-hidden="true">{index === 4 ? "◎" : stats.complete[index] ? "✓" : index + 1}</span>
+              <span>{label}{stats.complete[index] && <span className={ui.srOnly}>, revisado</span>}</span>
+            </button>
+          ))}
+        </nav>
+        <div className={ui.feedback}><p role="status">{notice}</p>{error && <p role="alert" className={ui.error}>{error}</p>}</div>
+        <div className={ui.layout}>
+          <section className={ui.formPanel} aria-labelledby="question-title">
+            <div className={ui.stepHeader}>
+              {step <= 4 && <p className={ui.progress}>Paso {step} de 4</p>}
+              {step <= 4 && draft.people.length > 0 && <button className={ui.mobileGraphLink} type="button" onClick={viewGraph}>Ver gráfica ↓</button>}
             </div>
-
-            {/* ── LEFT PANEL ── */}
-            <div className="redes-panel-form">
-              {/* Progress */}
-              <div className="redes-progress-bar">
-                <div className="redes-progress-track">
-                  <div
-                    className="redes-progress-fill"
-                    style={{
-                      width: `${(completedSteps.size / 4) * 100}%`,
-                    }}
-                  />
-                </div>
-                <span className="redes-progress-label">
-                  Paso {step} de 4
-                </span>
+            <h2 id="question-title" ref={titleRef} tabIndex={-1} className={ui.stepTitle}>{stepNames[step - 1]}</h2>
+            {step === 1 && <form onSubmit={(e) => { e.preventDefault(); setDraft((d) => ({ ...d, generalReviewed: true })); focusStep(2); }}>
+              <p className={ui.hint}>Estos datos son opcionales. Puedes continuar sin completarlos.</p>
+              <ChoiceGroup name="general-sex" label="Sexo" value={draft.generalInfo.sex} onChange={(value) => updateGeneral("sex", value)} options={generalSexChoices} />
+              <div className={ui.fieldRow}>
+                <label className={ui.field} htmlFor="general-age">Edad<input ref={generalAgeRef} id="general-age" type="number" min={10} max={99} step={1} value={draft.generalInfo.age} onChange={(e) => updateGeneral("age", e.target.value)} placeholder="Ej. 22" /></label>
+                <label className={ui.field} htmlFor="general-occupation">Ocupación principal<input id="general-occupation" maxLength={200} value={draft.generalInfo.occupation} onChange={(e) => updateGeneral("occupation", e.target.value)} placeholder="Ej. Estudiante" /></label>
               </div>
-
-              {/* ── STEP 1: General Info ── */}
-              {step === 1 && (
-                <div className="redes-step-content">
-                  <h2 className="redes-form-title">Información general</h2>
-                  <p className="redes-form-desc">
-                    Datos demográficos básicos para contextualizar tu red de
-                    apoyo.
-                  </p>
-
-                  <div className="redes-field">
-                    <label>Sexo</label>
-                    <div className="redes-chips redes-choice-chips redes-sex-chips">
-                      {["Masculino", "Femenino", "Otro"].map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          className={`redes-chip redes-choice-chip ${
-                            generalInfo.sex === opt ? "redes-choice-chip-active" : ""
-                          }`}
-                          onClick={() => setGeneralInfo({ ...generalInfo, sex: opt })}
-                        >
-                          {opt}
-                        </button>
-                      ))}
+              <label className={ui.field} htmlFor="general-institution">Institución de Educación Superior<input id="general-institution" maxLength={200} value={draft.generalInfo.institution} onChange={(e) => updateGeneral("institution", e.target.value)} placeholder="Nombre de la institución" /></label>
+              <label className={ui.field} htmlFor="general-program">Programa académico (si es estudiante)<input id="general-program" maxLength={200} value={draft.generalInfo.academicProgram} onChange={(e) => updateGeneral("academicProgram", e.target.value)} placeholder="Nombre del programa" /></label>
+              <button className={ui.primary} type="submit">Continuar a personas →</button>
+            </form>}
+            {step === 2 && <>
+              <p className={ui.hint}>Agrega a quienes te apoyan o a personas con las que tuviste contacto el último mes. Basta con su nombre o apodo.</p>
+              <form id="person-entry" onSubmit={savePerson} className={ui.personForm}>
+                {editingId && <h3>Editar persona</h3>}
+                <label className={ui.field} htmlFor="person-name">Nombre o apodo<input ref={nameRef} id="person-name" autoComplete="off" required maxLength={120} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? "person-name-error" : undefined} value={personForm.name} onChange={(e) => updatePerson("name", e.target.value)} placeholder="Ej. Ana" /></label>
+                {nameError && <p className={ui.fieldError} id="person-name-error" role="alert">{nameError}</p>}
+                <details key={editingId ?? draft.people.length} open={editingId ? true : undefined} className={ui.contactDetails} onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
+                  <summary><span>Datos de la persona</span><span className={ui.optional}>Opcional</span></summary>
+                  <div className={ui.detailsBody}>
+                    <div className={ui.fieldRow}>
+                      <label className={ui.field} htmlFor="person-age">Edad<input id="person-age" type="number" min={1} max={120} step={1} value={personForm.age} onChange={(e) => updatePerson("age", e.target.value)} /></label>
+                      <label className={ui.field} htmlFor="person-sex">Sexo<select id="person-sex" value={personForm.sex} onChange={(e) => updatePerson("sex", e.target.value)}><option value="">Sin indicar</option>{["Hombre", "Mujer", "Otro"].map((value) => <option key={value}>{value}</option>)}</select></label>
                     </div>
+                    <ChoiceGroup name="person-relation" label="Tipo de relación" value={personForm.relationType} onChange={(value) => updatePerson("relationType", value)} options={relationChoices} />
+                    {personForm.relationType === "Otra" && <label className={ui.field} htmlFor="person-other">Especifica la relación<input id="person-other" maxLength={200} value={personForm.relationOther} onChange={(e) => updatePerson("relationOther", e.target.value)} /></label>}
+                    <ChoiceGroup name="person-residence" label="¿Dónde vive?" value={personForm.residence} onChange={(value) => updatePerson("residence", value)} options={residenceChoices} />
+                    <ChoiceGroup name="person-university" label="¿Han tenido contacto en el contexto universitario?" value={personForm.universityContext === null ? "" : String(personForm.universityContext)} onChange={(value) => updatePerson("universityContext", value === "" ? null : value === "true")} options={universityChoices} />
                   </div>
-
-                  <div className="redes-field">
-                    <label>Edad</label>
-                    <input
-                      type="number"
-                      min={10}
-                      max={99}
-                      value={generalInfo.age}
-                      onChange={(e) => setGeneralInfo({ ...generalInfo, age: e.target.value })}
-                      placeholder="Ej: 22"
-                    />
-                  </div>
-
-                  <div className="redes-field">
-                    <label>Institución de Educación Superior</label>
-                    <input
-                      type="text"
-                      value={generalInfo.institution}
-                      onChange={(e) => setGeneralInfo({ ...generalInfo, institution: e.target.value })}
-                      placeholder="Nombre de la institución"
-                    />
-                  </div>
-
-                  <div className="redes-field">
-                    <label>Ocupación principal</label>
-                    <input
-                      type="text"
-                      value={generalInfo.occupation}
-                      onChange={(e) => setGeneralInfo({ ...generalInfo, occupation: e.target.value })}
-                      placeholder="Ej: Estudiante, Docente, etc."
-                    />
-                  </div>
-
-                  <div className="redes-field">
-                    <label>Programa académico (si es estudiante)</label>
-                    <input
-                      type="text"
-                      value={generalInfo.academicProgram}
-                      onChange={(e) => setGeneralInfo({ ...generalInfo, academicProgram: e.target.value })}
-                      placeholder="Ej: Psicología, Ingeniería, etc."
-                    />
-                  </div>
-
-                  <button
-                    className="btn btn-secondary"
-                    style={{ width: "100%", justifyContent: "center", marginTop: 8 }}
-                    onClick={() => setStep(2)}
-                  >
-                    Continuar →
-                  </button>
+                </details>
+                <div className={ui.actions}>
+                  <button type="submit" disabled={!editingId && draft.people.length >= MAX_PEOPLE}>{editingId ? "Guardar cambios" : "Agregar persona"}</button>
+                  {(editingId || formDirty) && <button className={ui.quietButton} type="button" onClick={() => { resetPersonForm(); setNotice("Cambios del formulario descartados."); }}>Cancelar</button>}
                 </div>
-              )}
-
-              {/* ── STEP 2: Add Connections ── */}
-              {step === 2 && (
-                <div className="redes-step-content">
-                  <h2 className="redes-form-title">Relaciones personales</h2>
-                  <p className="redes-form-desc">
-                    Menciona las personas con las que cuentas para tratar tus
-                    asuntos personales. Puedes agregar hasta {MAX_PEOPLE} personas
-                    (conocidos, compañeros, familiares, etc.).
-                  </p>
-
-                  {/* Person name */}
-                  <div className="redes-field">
-                    <label>Nombre</label>
-                    <input
-                      type="text"
-                      value={formName}
-                      onChange={(e) => setFormName(e.target.value)}
-                      placeholder="Nombre o seudónimo"
-                      onKeyDown={(e) => e.key === "Enter" && addOrUpdatePerson()}
-                    />
+              </form>
+              <h3 className={ui.listHeading}>Personas agregadas <span className={ui.badge}>{draft.people.length}</span></h3>
+              {draft.people.length > 0 && <ul className={ui.personList}>{draft.people.map((p) => (
+                <li key={p.id} className={ui.personItem}>
+                  <div><strong><span className={ui.relationDot} style={{ backgroundColor: getRelationColor(p.relationType) }} />{names.get(p.id)}</strong><p>{p.relationType ? `${getRelationLabel(p)} · ` : ""}{p.supportReviewed ? `${supportCount(p)} tipos de apoyo` : "Apoyos por revisar"}</p></div>
+                  <div className={ui.actions}>
+                    <button type="button" aria-label={`Editar a ${names.get(p.id)}`} onClick={() => editPerson(p)}>Editar</button>
+                    <button className={ui.quietButton} type="button" aria-label={`Eliminar a ${names.get(p.id)}`} onClick={() => setConfirmation({ title: `¿Eliminar a ${names.get(p.id)}?`, message: "Se eliminarán esta persona, sus apoyos y sus conexiones. El resto de tu red se conservará.", button: "Eliminar persona", action: () => { setDraft((d) => removePerson(d, p.id)); if (editingId === p.id) resetPersonForm(); setNotice(`${p.name} se eliminó de tu red.`); } })}>Eliminar</button>
                   </div>
-
-                  {/* Person age & sex row */}
-                  <div className="redes-field-row">
-                    <div className="redes-field" style={{ flex: 1 }}>
-                      <label>Edad</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={120}
-                        value={formAge}
-                        onChange={(e) => setFormAge(e.target.value)}
-                        placeholder="Edad"
-                      />
-                    </div>
-                    <div className="redes-field" style={{ flex: 1 }}>
-                      <label>Sexo</label>
-                      <select value={formSex} onChange={(e) => setFormSex(e.target.value)}>
-                        <option value="">Seleccionar…</option>
-                        <option value="Hombre">Hombre</option>
-                        <option value="Mujer">Mujer</option>
-                        <option value="Otro">Otro</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Relation type */}
-                  <div className="redes-field">
-                    <label>Tipo de relación</label>
-                    <div className="redes-chips redes-relation-chips">
-                      {relationTypes.map((rt) => {
-                        const isActive = formRelationType === rt.value;
-                        const color = getRelationColor(rt.value);
-                        return (
-                          <button
-                            key={rt.value}
-                            type="button"
-                            className={`redes-chip ${isActive ? "redes-chip-active" : ""}`}
-                            style={
-                              isActive
-                                ? { background: color, borderColor: color, color: "#fff" }
-                                : { borderColor: color, color }
-                            }
-                            onClick={() => setFormRelationType(rt.value)}
-                          >
-                            <span
-                              className="redes-chip-icon-wrap"
-                              style={{ background: color }}
-                              aria-hidden="true"
-                            >
-                              <Image
-                                src={rt.icon}
-                                alt=""
-                                width={29}
-                                height={29}
-                                className={`redes-chip-icon ${
-                                  rt.value === "Otra" ? "redes-chip-icon-other" : ""
-                                } ${
-                                  rt.value === "Pareja" ||
-                                  rt.value === "Familia" ||
-                                  rt.value === "Amigo"
-                                    ? "redes-chip-icon-small"
-                                    : ""
-                                }`}
-                              />
-                            </span>
-                            {rt.value}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {formRelationType === "Otra" && (
-                      <input
-                        type="text"
-                        value={formRelationOther}
-                        onChange={(e) => setFormRelationOther(e.target.value)}
-                        placeholder="Especificar relación"
-                        style={{ marginTop: 8 }}
-                      />
-                    )}
-                  </div>
-
-                  {/* Residence */}
-                  <div className="redes-field">
-                    <label>Lugar de residencia</label>
-                    <div className="redes-chips redes-choice-chips redes-residence-chips">
-                      {["Barranquilla", "Otra ciudad", "Otro país"].map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          className={`redes-chip redes-choice-chip ${formResidence === opt ? "redes-choice-chip-active" : ""}`}
-                          onClick={() => setFormResidence(opt)}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* University context */}
-                  <div className="redes-field">
-                    <label>¿El contacto ocurre en contexto universitario?</label>
-                    <div className="redes-chips redes-choice-chips redes-choice-chips-compact">
-                      <button
-                        type="button"
-                        className={`redes-chip redes-choice-chip ${formUniversityContext ? "redes-choice-chip-active" : ""}`}
-                        onClick={() => setFormUniversityContext(true)}
-                      >
-                        Sí
-                      </button>
-                      <button
-                        type="button"
-                        className={`redes-chip redes-choice-chip ${!formUniversityContext ? "redes-choice-chip-active" : ""}`}
-                        onClick={() => setFormUniversityContext(false)}
-                      >
-                        No
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Add / Update button */}
-                  <button
-                    className={editingIdx !== null ? "redes-add-btn" : "btn btn-primary"}
-                    style={editingIdx === null ? { width: "100%", justifyContent: "center", fontSize: 15, padding: "14px 24px" } : undefined}
-                    onClick={addOrUpdatePerson}
-                    disabled={!formName.trim()}
-                  >
-                    {editingIdx !== null ? "✏️ Actualizar persona" : `+ Agregar persona (${people.length}/${MAX_PEOPLE})`}
-                  </button>
-                  {editingIdx !== null && (
-                    <button
-                      className="redes-add-btn"
-                      style={{ borderColor: "#C96A4A", color: "#C96A4A", marginTop: 4 }}
-                      onClick={resetForm}
-                    >
-                      ✕ Cancelar edición
-                    </button>
-                  )}
-
-                  {/* Current nodes list */}
-                  {people.length > 0 && (
-                    <div className="redes-nodes-section">
-                      <div className="redes-nodes-header">
-                        PERSONAS REGISTRADAS ({people.length})
-                      </div>
-                      <div className="redes-nodes-list">
-                        {people.map((p, i) => (
-                          <div key={i} className="redes-node-item">
-                            <div
-                              className="redes-node-dot"
-                              style={{ background: getRelationColor(p.relationType) }}
-                            />
-                            <div className="redes-node-info">
-                              <span className="redes-node-name">{p.name}</span>
-                              <span className="redes-node-rel">
-                                {p.relationType === "Otra" ? p.relationOther || "Otra" : p.relationType}
-                                {p.age ? ` · ${p.age} años` : ""}
-                                {p.sex ? ` · ${p.sex}` : ""}
-                              </span>
-                            </div>
-                            <span
-                              className="redes-node-badge"
-                              style={{
-                                background: `${getRelationColor(p.relationType)}14`,
-                                color: getRelationColor(p.relationType),
-                                border: `1px solid ${getRelationColor(p.relationType)}30`,
-                              }}
-                            >
-                              {supportCount(p)} apoyo{supportCount(p) !== 1 ? "s" : ""}
-                            </span>
-                            <button
-                              className="redes-node-remove"
-                              onClick={() => startEdit(i)}
-                              title="Editar"
-                              style={{ color: "#00555A" }}
-                            >
-                              ✎
-                            </button>
-                            <button
-                              className="redes-node-remove"
-                              onClick={() => removePerson(i)}
-                              title="Eliminar"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                    <button className="btn btn-outline" style={{ flex: 1, justifyContent: "center", fontSize: 13 }} onClick={() => setStep(1)}>← Anterior</button>
-                    <button className="btn btn-secondary" style={{ flex: 1, justifyContent: "center", fontSize: 13 }} onClick={() => setStep(3)}>Continuar →</button>
-                  </div>
-                </div>
-              )}
-
-              {/* ── STEP 3: Support Functions Matrix ── */}
-              {step === 3 && (
-                <div className="redes-step-content">
-                  <h2 className="redes-form-title">Funciones de apoyo</h2>
-                  <p className="redes-form-desc">
-                    Revisa y ajusta los tipos de apoyo que cada persona de tu red
-                    te brinda. Marca las casillas correspondientes.
-                  </p>
-
-                  {people.length === 0 ? (
-                    <div className="redes-graph-empty" style={{ padding: "40px 0" }}>
-                      <div style={{ fontSize: 40, marginBottom: 12 }}>👥</div>
-                      <p style={{ margin: 0, fontSize: 14 }}>
-                        Primero agrega personas en el paso 2
-                      </p>
-                      <button className="btn btn-secondary" style={{ marginTop: 16, fontSize: 13 }} onClick={() => setStep(2)}>Ir al paso 2</button>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Support legend */}
-                      <div className="redes-support-legend">
-                        {supportLabels.map((sl) => (
-                          <div key={sl.key} className="redes-support-legend-item" title={sl.label}>
-                            <strong>{sl.key}</strong>
-                            <span>{sl.short}</span>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="redes-support-matrix">
-                        <table className="redes-matrix-table">
-                          <thead>
-                            <tr>
-                              <th>Persona</th>
-                              {supportLabels.map((sl) => (
-                                <th key={sl.key} title={sl.label}>{sl.key}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {people.map((p, i) => (
-                              <tr key={i}>
-                                <td className="redes-matrix-name">
-                                  <span className="redes-node-dot" style={{ background: getRelationColor(p.relationType), display: "inline-block", width: 8, height: 8, borderRadius: "50%", marginRight: 6, flexShrink: 0 }} />
-                                  {p.name}
-                                </td>
-                                {supportLabels.map((sl) => (
-                                  <td key={sl.key}>
-                                    <button
-                                      className={`redes-matrix-cell ${p.supportFunctions[sl.key] ? "redes-matrix-cell-on" : ""}`}
-                                      onClick={() => toggleSupportForPerson(i, sl.key)}
-                                      title={sl.label}
-                                    >
-                                      {p.supportFunctions[sl.key] ? "✓" : ""}
-                                    </button>
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {/* Descriptions */}
-                      <details style={{ marginTop: 16 }}>
-                        <summary>Ver descripción de cada función</summary>
-                        <div>
-                          <ul style={{ paddingLeft: 20, margin: 0 }}>
-                            {supportLabels.map((sl) => (
-                              <li key={sl.key} style={{ marginBottom: 8, fontSize: 13, lineHeight: 1.6 }}>
-                                <strong>{sl.key}. {sl.short}:</strong> {sl.label}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      </details>
-                    </>
-                  )}
-
-                  <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-                    <button className="btn btn-outline" style={{ flex: 1, justifyContent: "center", fontSize: 13 }} onClick={() => setStep(2)}>← Anterior</button>
-                    <button className="btn btn-secondary" style={{ flex: 1, justifyContent: "center", fontSize: 13 }} onClick={() => setStep(4)} disabled={people.length === 0}>Continuar →</button>
-                  </div>
-                </div>
-              )}
-
-              {/* ── STEP 4: Adjacency Matrix ── */}
-              {step === 4 && (
-                <div className="redes-step-content">
-                  <h2 className="redes-form-title">¿Se conocen entre sí?</h2>
-                  <p className="redes-form-desc">
-                    Indica si las personas de tu red se conocen entre sí. Haz
-                    clic en las celdas para marcar una relación.
-                  </p>
-
-                  {people.length < 2 ? (
-                    <div className="redes-graph-empty" style={{ padding: "40px 0" }}>
-                      <div style={{ fontSize: 40, marginBottom: 12 }}>🔗</div>
-                      <p style={{ margin: 0, fontSize: 14 }}>
-                        Necesitas al menos 2 personas para la matriz
-                      </p>
-                      <button className="btn btn-secondary" style={{ marginTop: 16, fontSize: 13 }} onClick={() => setStep(2)}>Ir al paso 2</button>
-                    </div>
-                  ) : (
-                    <div className="redes-adjacency-wrapper">
-                      <table className="redes-adj-table">
-                        <thead>
-                          <tr>
-                            <th></th>
-                            {people.map((p, j) => (
-                              <th key={j} title={p.name}>
-                                {p.name.length > 4 ? p.name.slice(0, 3) + "…" : p.name}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {people.map((p, i) => (
-                            <tr key={i}>
-                              <td className="redes-adj-name" title={p.name}>
-                                {p.name.length > 6 ? p.name.slice(0, 5) + "…" : p.name}
-                              </td>
-                              {people.map((_, j) => (
-                                <td key={j}>
-                                  {i === j ? (
-                                    <span className="redes-adj-diag">—</span>
-                                  ) : i < j ? (
-                                    <button
-                                      className={`redes-adj-cell ${adjacency[i]?.[j] ? "redes-adj-cell-on" : ""}`}
-                                      onClick={() => toggleAdjacency(i, j)}
-                                    >
-                                      {adjacency[i]?.[j] ? "1" : "0"}
-                                    </button>
-                                  ) : (
-                                    <span className={`redes-adj-mirror ${adjacency[j]?.[i] ? "redes-adj-mirror-on" : ""}`}>
-                                      {adjacency[j]?.[i] ? "1" : "0"}
-                                    </span>
-                                  )}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-                    <button className="btn btn-outline" style={{ flex: 1, justifyContent: "center", fontSize: 13 }} onClick={() => setStep(3)}>← Anterior</button>
-                  </div>
-                </div>
-              )}
-
-              {/* Disclaimer */}
-              <div className="redes-disclaimer" style={{ marginTop: 20 }}>
-                <span>🔒</span>
-                <p>
-                  Los datos se procesan localmente y no se almacenan ni se comparten.
-                </p>
+                </li>
+              ))}</ul>}
+              <div className={ui.navigation}>
+                <button type="button" onClick={() => goTo(1)}>← Anterior</button>
+                <button type="submit" form="person-entry" value="supports" formNoValidate={!formDirty} className={ui.primary} disabled={draft.people.length === 0 && !personForm.name.trim()}>
+                  {formDirty && personForm.name.trim() ? "Guardar y pasar a apoyos →" : "Continuar a apoyos →"}
+                </button>
               </div>
-            </div>
-
-            {/* ── RIGHT PANEL: Graph ── */}
-            <div className="redes-panel-graph">
-              {/* Network Legend — rendered below graph via CSS order */}
-              {activeRelations.length > 0 && (
-                <div className="redes-legend">
-                  <div className="redes-legend-title" style={{ width: "100%" }}>LEYENDA DE RED</div>
-
-                  {/* ── Section: Relation type ── */}
-                  <div className="redes-legend-section">
-                    <div className="redes-legend-section-title">TIPO DE RELACIÓN</div>
-                    {activeRelations.map((rel) => (
-                      <div key={rel} className="redes-legend-item">
-                        <div className="redes-legend-dot" style={{ background: getRelationColor(rel) }} />
-                        <span>{rel}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* ── Section: Line thickness ── */}
-                  <div className="redes-legend-section">
-                    <div className="redes-legend-section-title">INTENSIDAD DE APOYO</div>
-                    <div className="redes-legend-item">
-                      <svg width="24" height="10" style={{ flexShrink: 0, display: "block" }}>
-                        <line x1="0" y1="5" x2="24" y2="5" stroke="#1D3E2A" strokeWidth="5" opacity="0.5" />
-                      </svg>
-                      <span>Fuerte (5+)</span>
-                    </div>
-                    <div className="redes-legend-item">
-                      <svg width="24" height="10" style={{ flexShrink: 0, display: "block" }}>
-                        <line x1="0" y1="5" x2="24" y2="5" stroke="#1D3E2A" strokeWidth="3" opacity="0.35" />
-                      </svg>
-                      <span>Moderado (3-4)</span>
-                    </div>
-                    <div className="redes-legend-item">
-                      <svg width="24" height="10" style={{ flexShrink: 0, display: "block" }}>
-                        <line x1="0" y1="5" x2="24" y2="5" stroke="#1D3E2A" strokeWidth="1.2" opacity="0.25" />
-                      </svg>
-                      <span>Débil (1-2)</span>
-                    </div>
-                  </div>
-
-                  {/* ── Section: Inter-person ── */}
-                  <div className="redes-legend-section">
-                    <div className="redes-legend-section-title">ENTRE PERSONAS</div>
-                    <div className="redes-legend-item">
-                      <svg width="24" height="10" style={{ flexShrink: 0, display: "block" }}>
-                        <line x1="0" y1="5" x2="24" y2="5" stroke="#5a7d66" strokeWidth="1.5" strokeDasharray="3 3" opacity="0.5" />
-                      </svg>
-                      <span>Se conocen entre sí</span>
-                    </div>
-                  </div>
+            </>}
+            {step === 3 && <>
+              {supportPerson ? <>
+                <div className={ui.sectionProgress}>
+                  <span>{draft.people.length - stats.pendingSupports} de {draft.people.length} personas revisadas</span>
+                  <progress max={draft.people.length} value={draft.people.length - stats.pendingSupports} aria-label="Personas con apoyos revisados" />
                 </div>
-              )}
-
-              {/* Graph SVG */}
-              <div className="redes-graph-container">
-                {graphPeople.length === 0 ? (
-                  <div className="redes-graph-empty">
-                    <div style={{ fontSize: 48, marginBottom: 16 }}>🌐</div>
-                    <p>
-                      {people.length === 0
-                        ? <>Agrega conexiones en el paso 2<br />para visualizar tu red de apoyo</>
-                        : <>Asigna funciones de apoyo en el paso 3<br />para visualizar los nodos</>}
-                    </p>
-                  </div>
-                ) : (
-                  <svg ref={svgRef} viewBox="30 0 540 400" style={{ width: "100%", height: "auto" }}>
-                    <rect x="30" y="0" width="540" height="400" fill="#ffffff" />
-                    {/* Background grid circles */}
-                    <circle cx="300" cy="200" r="180" fill="none" stroke="#d4cdaf" strokeWidth="0.7" strokeDasharray="5 4" opacity="0.68" />
-                    <circle cx="300" cy="200" r="130" fill="none" stroke="#d4cdaf" strokeWidth="0.7" strokeDasharray="5 4" opacity="0.68" />
-                    <circle cx="300" cy="200" r="75" fill="none" stroke="#d4cdaf" strokeWidth="0.7" strokeDasharray="5 4" opacity="0.68" />
-
-                    {/* Inter-person edges (adjacency) */}
-                    {graphPeople.map((_, i) =>
-                      graphPeople.map((_, j) => {
-                        if (i >= j) return null;
-                        const oi = graphOriginalIndices[i];
-                        const oj = graphOriginalIndices[j];
-                        if (!adjacency[oi]?.[oj]) return null;
-                        const a = graphNodePositions[i];
-                        const b = graphNodePositions[j];
-                        const midX = (a.x + b.x) / 2;
-                        const midY = (a.y + b.y) / 2;
-                        const vx = b.x - a.x;
-                        const vy = b.y - a.y;
-                        const len = Math.hypot(vx, vy) || 1;
-                        const nx = -vy / len;
-                        const ny = vx / len;
-                        const bend = Math.max(42, Math.min(124, len * 0.46));
-
-                        // Pick the control point farther from center so the curve bends outward.
-                        const c1x = midX + nx * bend;
-                        const c1y = midY + ny * bend;
-                        const c2x = midX - nx * bend;
-                        const c2y = midY - ny * bend;
-                        const d1 = (c1x - 300) ** 2 + (c1y - 200) ** 2;
-                        const d2 = (c2x - 300) ** 2 + (c2y - 200) ** 2;
-                        const cx = d1 >= d2 ? c1x : c2x;
-                        const cy = d1 >= d2 ? c1y : c2y;
-                        const path = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
-                        return (
-                          <path
-                            key={`adj-${i}-${j}`}
-                            d={path}
-                            fill="none"
-                            stroke="#5a7d66"
-                            strokeWidth={1}
-                            opacity={0.42}
-                            strokeDasharray="3 3"
-                            strokeLinecap="round"
-                          />
-                        );
-                      }),
-                    )}
-
-                    {/* Connection lines to center */}
-                    {graphPeople.map((p, i) => {
-                      const pos = graphNodePositions[i];
-                      const sc = supportCount(p);
-                      return (
-                        <line
-                          key={`line-${i}`}
-                          x1="300"
-                          y1="200"
-                          x2={pos.x}
-                          y2={pos.y}
-                          stroke={getRelationColor(p.relationType)}
-                          strokeWidth={sc >= 5 ? 4.5 : sc >= 3 ? 3 : 1.2}
-                          opacity={sc >= 5 ? 0.5 : sc >= 3 ? 0.35 : 0.25}
-                          strokeDasharray="none"
-                        />
-                      );
+                {draft.people.length > 1 && <label className={ui.field} htmlFor="support-person">Revisar apoyos de<select id="support-person" value={supportPerson.id} onChange={(e) => setSupportId(e.target.value)}>{draft.people.map((p) => <option key={p.id} value={p.id}>{names.get(p.id)}{p.supportReviewed ? " · revisado" : ""}</option>)}</select></label>}
+                <fieldset className={ui.fieldset}>
+                  <legend>¿Para qué puedes contar con {names.get(supportPerson.id)}?</legend>
+                  <p className={ui.hint}>Marca los apoyos que recibes de esta persona. Si ninguno aplica, puedes seguir sin marcar.</p>
+                  <div className={ui.supportCards}>{supportLabels.map((s) => (
+                    <label key={s.key} className={ui.supportCard}>
+                      <input type="checkbox" checked={supportPerson.supportFunctions[s.key]} onChange={(e) => answerSupport(supportPerson.id, s.key, e.target.checked)} />
+                      <span><strong>{s.short}</strong><span>{s.label}</span></span>
+                    </label>
+                  ))}</div>
+                </fieldset>
+                <div className={ui.navigation}>
+                  <button type="button" onClick={() => goTo(2)}>← Anterior</button>
+                  <button type="button" className={ui.primary} onClick={confirmSupports}>{nextAfterSupport === 5 ? "Guardar y ver mi red →" : nextAfterSupport === 4 ? "Guardar y pasar a conexiones →" : "Guardar y seguir →"}</button>
+                </div>
+                <details className={ui.legend}><summary>Ver preguntas del cuestionario original</summary>{supportLabels.map((s) => <p key={s.key}><strong>{s.key}.</strong> {supportQuestions[s.key]}</p>)}</details>
+                {stats.pendingSupports > 0 && <button className={ui.quietButton} type="button" onClick={() => goTo(stats.pendingPairs > 0 ? 4 : 5)}>Dejar apoyos para después</button>}
+              </> : <div className={ui.callout}><p>Agrega primero una persona para indicar sus apoyos.</p><button type="button" onClick={() => goTo(2)}>Agregar una persona</button></div>}
+            </>}
+            {step === 4 && <>
+              <p className={ui.hint}>Indica si se conocen entre sí. Usa «No lo sé» si tienes dudas o «Pendiente» para responder después.</p>
+              {stats.pairs > 1 && <div className={ui.sectionProgress}>
+                <span>{stats.answered} de {stats.pairs} {stats.pairs === 1 ? "par respondido" : "pares respondidos"}</span>
+                <progress max={stats.pairs} value={stats.answered} aria-label="Pares respondidos" />
+              </div>}
+              {draft.people.length < 2 ? <div className={ui.callout}>
+                {draft.people.length === 1 ? <p>Con una persona puedes ver tu red. Agrega otra si quieres registrar si se conocen entre sí.</p> : <p>Agrega personas antes de responder sus conexiones.</p>}
+                <button type="button" onClick={() => goTo(2)}>Agregar una persona</button>
+              </div> : <>
+                {!singlePair && <><label className={ui.field} htmlFor="connection-person">Revisar conexiones de
+                  <select id="connection-person" value={connectionPerson.id} onChange={(e) => setConnectionId(e.target.value)}>
+                    {draft.people.map((p) => {
+                      const pending = pendingByPerson.get(p.id) ?? 0;
+                      return <option key={p.id} value={p.id}>{names.get(p.id)} · {pending === 1 ? "1 pendiente" : `${pending} pendientes`}</option>;
                     })}
-
-                    {/* Central node */}
-                    <circle cx="300" cy="200" r="36" fill="none" stroke="#1D3E2A" strokeWidth="2" opacity="0.1" />
-                    <circle cx="300" cy="200" r="28" fill="#1D3E2A" />
-                    <text x="300" y="198" textAnchor="middle" dominantBaseline="middle" fill="white" fontSize="10" fontWeight="800" fontFamily="system-ui" letterSpacing="0.5">
-                      TÚ
-                    </text>
-
-                    {/* Person nodes */}
-                    {graphPeople.map((p, i) => {
-                      const pos = graphNodePositions[i];
-                      const color = getRelationColor(p.relationType);
-                      const displayName = p.name.length > 10 ? p.name.slice(0, 9) + "…" : p.name;
-                      const labelBelowY = pos.y + pos.r + 15;
-                      const labelAboveY = pos.y - pos.r - 10;
-                      const isUpperHalf = pos.y < 200;
-                      const clipsTop = labelAboveY < 12;
-                      const clipsBottom = labelBelowY > 390;
-                      const placeLabelAbove = isUpperHalf ? !clipsTop : clipsBottom;
-                      const labelY = placeLabelAbove ? labelAboveY : labelBelowY;
-                      return (
-                        <g key={`node-${i}`}>
-                          <circle cx={pos.x} cy={pos.y} r={pos.r + 4} fill={color} opacity={0.1} />
-                          <circle cx={pos.x} cy={pos.y} r={pos.r} fill={color} />
-                          <NodeIcon relation={p.relationType} x={pos.x} y={pos.y} />
-                          <text
-                            x={pos.x}
-                            y={labelY}
-                            textAnchor="middle"
-                            fill="#1D3E2A"
-                            fontSize="11"
-                            fontWeight="700"
-                            fontFamily="system-ui"
-                          >
-                            {displayName}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </svg>
-                )}
+                  </select>
+                </label>
+                <h3>¿A quién conoce {names.get(connectionPerson.id)}?</h3>
+                <div className={ui.connectionTools}>
+                  <label className={ui.checkOption}><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> Solo pendientes</label>
+                  {pendingForPerson.length > 0 && <button type="button" onClick={goToPendingConnection}>Ir al próximo pendiente</button>}
+                  {pendingForPerson.length > 1 && <button className={ui.quietButton} type="button" onClick={() => setConfirmation({ title: "Marcar pendientes como «No»", message: `Se marcarán como «No se conocen» los ${pendingForPerson.length} pares pendientes de ${names.get(connectionPerson.id)}.`, button: "Confirmar", action: () => setDraft((d) => ({ ...d, connections: { ...d.connections, ...Object.fromEntries(pendingForPerson.filter(({ key }) => !d.connections[key]).map(({ key }) => [key, "no" as const])) } })) })}>Marcar pendientes como «No»</button>}
+                </div></>}
+                {!singlePair && pendingOnly && !pendingForPerson.length && <p className={ui.hint}>Esta persona ya tiene todas sus conexiones respondidas.</p>}
+                <div className={!singlePair && pendingOnly ? `${ui.connectionCards} ${ui.pendingOnly}` : ui.connectionCards}>
+                  {connectionPairs.map(({ a, b, key }) => {
+                    const other = a.id === connectionPerson.id ? b : a;
+                    return <fieldset className={ui.connectionCard} key={key} id={`connection-${key}`} data-answered={Boolean(draft.connections[key])}>
+                      <legend>{singlePair ? `¿${names.get(connectionPerson.id)} y ${names.get(other.id)} se conocen?` : <><span className={ui.srOnly}>¿{names.get(connectionPerson.id)} y </span>{names.get(other.id)}<span className={ui.srOnly}> se conocen?</span></>}</legend>
+                      <div className={ui.connectionChoices}>{connectionAnswers.map(({ value, label }) => (
+                        <label key={value} data-answer={value}><input type="radio" name={`pair-${key}`} checked={(draft.connections[key] ?? "") === value} onChange={() => setConnection(key, value)} />{label}</label>
+                      ))}</div>
+                    </fieldset>;
+                  })}
+                </div>
+              </>}
+              <div className={ui.navigation}>
+                <button type="button" onClick={() => goTo(3)}>← Anterior</button>
+                {nextPending && !pendingForPerson.length && <button type="button" className={ui.primary} onClick={goToPendingConnection}>Seguir con la siguiente persona →</button>}
+                <button type="button" className={stats.pendingPairs ? ui.quietButton : ui.primary} disabled={!draft.people.length} onClick={() => showResult()}>{stats.pendingPairs ? "Ver mi red por ahora" : "Ver mi red →"}</button>
               </div>
-
-              {/* Status bar */}
-              <div className="redes-status-bar">
-                <div className="redes-status-left">
-                  <span className="redes-status-dot" />
-                  CALCULANDO CENTRALIDAD
-                </div>
-                <div className="redes-status-right">
-                  NODOS: {graphPeople.length + 1} &nbsp;&nbsp; ARISTAS: {graphPeople.length + interEdges}
-                </div>
-              </div>
-
-              {/* Bottom actions */}
-              {people.length > 0 && (
-                <div className="redes-graph-actions">
-                  <button
-                    className="btn btn-outline redes-download-btn"
-                    onClick={downloadGraph}
-                    disabled={graphPeople.length === 0}
-                  >
-                    Descargar imagen
-                  </button>
-                  <button
-                    className="btn btn-outline"
-                    onClick={() => {
-                      setPeople([]);
-                      setAdjacency([]);
-                      setGeneralInfo(createInitialGeneralInfo());
-                      setStep(1);
-                    }}
-                    style={{ fontSize: 13, padding: "10px 20px" }}
-                  >
-                    Reiniciar todo
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+            </>}
+            {step === 5 && (draft.people.length === 0 ? <div className={ui.callout}>
+              <p>Agrega una persona para ver el resultado de tu red.</p>
+              <button className={ui.primary} type="button" onClick={() => goTo(2)}>Agregar una persona</button>
+            </div> : <>
+              {!stats.finished && <p className={ui.hint}>Resultado provisional. Puedes explorar la gráfica y completar tus respuestas después.</p>}
+              <div className={ui.summaryCounts}><div><strong>{draft.people.length}</strong><span>{hasConnectionsStep ? "personas registradas" : "persona registrada"}</span></div>{hasConnectionsStep && <div><strong>{stats.known}</strong><span>conexiones confirmadas entre ellas</span></div>}</div>
+              <div className={ui.actions}><button type="button" className={ui.primary} onClick={viewGraph}>Explorar mi gráfica</button><button type="button" onClick={saveFile}>Guardar respuestas</button></div>
+              {!stats.finished && <div className={ui.callout}>
+                <h3>Te falta revisar</h3>
+                <p>{[!stats.complete[0] && "tus datos generales", stats.pendingSupports > 0 && (stats.pendingSupports === 1 ? "los apoyos de una persona" : `los apoyos de ${stats.pendingSupports} personas`), stats.pendingPairs > 0 && (stats.pendingPairs === 1 ? "una conexión" : `${stats.pendingPairs} conexiones`)].filter(Boolean).join(" · ")}</p>
+                <button type="button" onClick={() => { if (resumeStep === 3) setSupportId(""); if (resumeStep === 4 && pendingPairs[0]) setConnectionId(pendingPairs[0].a.id); goTo(resumeStep); }}>Continuar donde quedé →</button>
+              </div>}
+              <h3>Personas por tipo de apoyo</h3>
+              <ul className={ui.supportSummary}>{supportLabels.map(({ key, short }) => (
+                <li key={key}><span>{short}</span><strong>{stats.counts[key]}</strong><span className={ui.countBar} aria-hidden="true"><span style={{ width: `${100 * stats.counts[key] / Math.max(1, draft.people.length)}%` }} /></span></li>
+              ))}</ul>
+              <p className={ui.hint}>Cada barra muestra cuántas de las {draft.people.length} personas marcaste para ese apoyo.</p>
+              {stats.unknown > 0 && <p className={ui.hint}>Indicaste “No lo sé” en {stats.unknown} relaciones. No se dibujan como conexiones confirmadas.</p>}
+              <p className={ui.hint}>Esta herramienta es educativa. No establece diagnósticos ni califica tu red como buena o mala.</p>
+              <button className={ui.quietButton} type="button" onClick={() => goTo(2)}>← Revisar mis personas</button>
+            </>)}
+            <details className={ui.privacy}><summary>Privacidad y cómo conservar tus respuestas</summary><p>Los nombres y las respuestas se procesan en este navegador y no se envían como parte de las estadísticas de uso. Se pueden registrar visitas y cantidades de personas y conexiones con un identificador de sesión.</p><p>Puedes recuperar tu borrador si vuelves a esta página en la misma pestaña usando el historial. Si cierras o recargas la pestaña, usa «Guardar respuestas» antes de salir y «Abrir red guardada» para continuar. El archivo y la imagen contienen los datos que ingresaste.</p></details>
+            {hasData && <button type="button" className={ui.textButton} onClick={restart}>Reiniciar toda la red</button>}
+          </section>
+          <section ref={graphRef} tabIndex={-1} className={ui.graphPanel} aria-label="Vista de tu red"><NetworkGraph key={graphVersion} draft={draft} onEdit={reviewPersonSupports} /><button className={ui.mobileGraph} type="button" onClick={() => focusStep(step)}>↑ Volver al cuestionario</button></section>
         </div>
-      </section>
-    </div>
-  );
+        <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} />
+      </div>
+    </section>;
 }

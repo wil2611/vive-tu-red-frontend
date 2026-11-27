@@ -23,21 +23,32 @@ export interface Person {
   relationType: string;
   relationOther: string;
   residence: string;
-  universityContext: boolean;
+  universityContext: boolean | null;
   supportFunctions: SupportFunctions;
 }
 
 export const MAX_PEOPLE = 30;
 
 export const supportLabels: { key: keyof SupportFunctions; short: string; label: string; icon: string }[] = [
-  { key: "A", short: "Intimidad", label: "Asuntos privados, íntimos o cuestiones muy personales", icon: "💬" },
+  { key: "A", short: "Asuntos personales", label: "Hablar de temas privados o expresar lo que sientes", icon: "💬" },
   { key: "B", short: "Ayuda material", label: "Pedir dinero o algún otro tipo de ayuda material", icon: "💰" },
   { key: "C", short: "Consejo", label: "Consejo, orientación o ayuda para tomar decisiones", icon: "🧭" },
   { key: "D", short: "Comprensión", label: "Comparten tu forma de pensar y te sientes comprendido/a", icon: "🤝" },
   { key: "E", short: "Colaboración", label: "Ayuda en el trabajo o en el estudio para realizar tareas", icon: "📚" },
-  { key: "F", short: "Ocio", label: "Tiempo libre: cine, salir, compañía, etc.", icon: "🎉" },
-  { key: "G", short: "Género", label: "Apoyo en situaciones de vulnerabilidad de género", icon: "🛡️" },
+  { key: "F", short: "Compañía", label: "Compartir el tiempo libre, salir o hacer planes", icon: "🎉" },
+  { key: "G", short: "Apoyo por motivos de género", label: "A quién acudir si vives una situación de vulnerabilidad relacionada con tu género", icon: "🛡️" },
 ];
+
+// Cuestionario de Redes Personales, Anexo 3 de la propuesta de Vive Tu Red.
+export const supportQuestions: Record<keyof SupportFunctions, string> = {
+  A: "¿Con qué personas tratas asuntos privados, íntimos, o cuestiones muy personales? Expresar los propios sentimientos.",
+  B: "¿A qué personas podrías pedir dinero o algún otro tipo de ayuda material? Ayuda tangible.",
+  C: "¿Qué personas te podrían dar consejo u orientación o te podrían ayudar a tomar una decisión? Consejo y apoyo informativo.",
+  D: "¿Qué personas comparten tu forma de pensar y puedes recurrir a ellas para sentirte comprendido? Feedback positivo.",
+  E: "¿Qué personas te pueden echar una mano en el trabajo o en el estudio? Es decir, qué personas pueden ayudarte a realizar una tarea, del tipo que sea.",
+  F: "¿Con qué personas pasas tu tiempo libre, ya sea para ir al cine, salir a tomar algo, tener compañía, etcétera? Participación social y compañía.",
+  G: "¿A qué personas podrías acudir en una situación de vulnerabilidad asociada a tu condición de género?",
+};
 
 export const relationTypes = [
   { value: "Pareja", icon: "/pareja.png" },
@@ -56,6 +67,12 @@ const relationColorMap: Record<string, string> = {
 };
 
 export const getRelationColor = (relation: string) => relationColorMap[relation] || "#5a7d66";
+
+export function getRelationLabel(person: Pick<Person, "relationType" | "relationOther">) {
+  if (person.relationType === "Familia") return "Pariente";
+  if (person.relationType === "Otra") return person.relationOther.trim() || "Otra relación";
+  return person.relationType || "Sin indicar";
+}
 
 export const defaultSupportFunctions: SupportFunctions = {
   A: false,
@@ -76,31 +93,6 @@ export const createInitialGeneralInfo = (): GeneralInfo => ({
   occupation: "",
   academicProgram: "",
 });
-
-export const steps = [
-  { id: 1, label: "Paso 1: Info general", icon: "1" },
-  { id: 2, label: "Paso 2: Conexiones", icon: "2" },
-  { id: 3, label: "Paso 3: Funciones de apoyo", icon: "3" },
-  { id: 4, label: "Paso 4: Matriz", icon: "4" },
-];
-
-export const heroNotes = [
-  {
-    tone: "edu",
-    title: "Propósito educativo",
-    desc: "Esta herramienta tiene fines pedagógicos y de sensibilización dentro del proyecto #ViveTuRed.",
-  },
-  {
-    tone: "care",
-    title: "No es un diagnóstico",
-    desc: "Los resultados no constituyen una evaluación clínica ni psicológica. Si necesitas apoyo profesional, consulta canales institucionales de atención.",
-  },
-  {
-    tone: "safe",
-    title: "Privacidad de datos",
-    desc: "Toda la información se procesa localmente en tu dispositivo. No se almacena ni se comparte con terceros.",
-  },
-];
 
 interface NodeIconProps {
   relation: string;
