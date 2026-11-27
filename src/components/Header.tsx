@@ -12,7 +12,6 @@ const nav = [
   // { label: "Libro digital", href: "/libro" },
   { label: "Recursos", href: "/recursos" },
   { label: "Visualiza tu red", href: "/redes" },
-  { label: "Contáctanos", href: "/contacto" },
 ];
 
 export default function Header() {

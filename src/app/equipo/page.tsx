@@ -385,7 +385,7 @@ export default function EquipoPage() {
               <Link className="btn btn-primary" href="/sobre">
                 Ver Recursos
               </Link>
-              <Link className="btn cta-secondary-btn" href="/contacto">
+              <Link className="btn cta-secondary-btn" href="/redes">
                 Visualizador de redes
               </Link>
             </div>
