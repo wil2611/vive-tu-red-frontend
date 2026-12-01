@@ -196,6 +196,84 @@
   display: block;
 }
 
+.fotos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.85rem;
+  margin-top: 1rem;
+}
+
+.fotos figure,
+.fotoDialogo figure {
+  margin: 0;
+}
+
+.fotoMiniatura {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0;
+  background: var(--color-cream);
+  cursor: zoom-in;
+}
+
+.fotoMiniatura img {
+  object-fit: cover;
+}
+
+.fotos figcaption,
+.fotoDialogo figcaption {
+  margin-top: 0.5rem;
+  color: var(--color-forest);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.fotoDialogo {
+  position: fixed;
+  inset: 0;
+  width: min(92vw, 52rem);
+  max-height: 92dvh;
+  margin: auto;
+  padding: 0.75rem;
+  border: 0;
+  border-radius: 0.65rem;
+  background: var(--color-cream-light);
+}
+
+.fotoDialogo::backdrop {
+  background: rgb(0 0 0 / 0.75);
+}
+
+.fotoDialogo form {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
+}
+
+.cerrarFoto {
+  min-height: 2.75rem;
+  padding-inline: 0.8rem;
+  border: 1px solid var(--color-forest);
+  border-radius: 0.45rem;
+  color: var(--color-forest);
+  background: transparent;
+  cursor: pointer;
+}
+
+.fotoAmpliada {
+  position: relative;
+  height: min(70dvh, 42rem);
+}
+
+.fotoAmpliada img {
+  object-fit: contain;
+}
+
 .next {
   display: flex;
   flex-wrap: wrap;
