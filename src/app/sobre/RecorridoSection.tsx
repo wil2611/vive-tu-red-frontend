@@ -1,6 +1,7 @@
 import Link from "next/link";
+import RecorridoFotos from "./RecorridoFotos";
 import styles from "./recorrido.module.css";
-import { recorridoId, recorridoPreviews } from "./recorrido.data";
+import { recorridoId, recorridoPreviews, redesFotos, tallerFotos } from "./recorrido.data";
 
 const cifras = [
   [2, "Rondas de talleres: piloto y segunda jornada"],
@@ -83,6 +84,7 @@ export default function RecorridoSection() {
                 talleres se desarrollaron en tres momentos, con rotaciones entre mesas y una
                 plenaria final.
               </p>
+              <RecorridoFotos fotos={tallerFotos} />
             </article>
             <article id={redes.id} className={styles.activity} tabIndex={-1} aria-labelledby="redes-personales-titulo">
               <h4 id="redes-personales-titulo">Mapeo de redes personales con LEGO</h4>
@@ -92,6 +94,7 @@ export default function RecorridoSection() {
                 recolección de información en una conversación sobre quién nos acompaña y quién
                 falta en nuestra red.
               </p>
+              <RecorridoFotos fotos={redesFotos} />
             </article>
             <article className={styles.activity}>
               <h4>Del taller al cuento</h4>

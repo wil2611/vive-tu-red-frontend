@@ -1,5 +1,6 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import type { CreateResourcePayload, ResourceRecord } from "@/lib/api";
+import { getResourceCategoryMeta } from "@/lib/resources/resource-categories";
 import {
   RESOURCE_DESCRIPTION_MAX_LENGTH,
   RESOURCE_FILE_URL_MAX_LENGTH,
@@ -331,7 +332,7 @@ export function ResourcesTab({
                         </span>
                       </div>
                       <p className={styles.panelHint}>
-                        {draftCategory.trim() || "Sin categoría"} - Aperturas:{" "}
+                        {getResourceCategoryMeta(draftCategory)?.label ?? "Sin categoría"} - Aperturas:{" "}
                         {resource.openCount}
                       </p>
                     </div>
