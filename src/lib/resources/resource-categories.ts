@@ -12,7 +12,7 @@ export type ResourceCategoryMeta = {
 export const RESOURCE_CATEGORIES: ResourceCategoryMeta[] = [
   { id: "prevencion", label: "Prevención", color: "#C96A4A", hint: "Señales y prevención" },
   { id: "orientacion", label: "Orientación", color: "#00555A", hint: "Rutas y acompañamiento" },
-  { id: "formacion", label: "Formación", color: "#1D3E2A", hint: "Guías y metodología" },
+  { id: "formacion", label: "Material de consulta", color: "#1D3E2A", hint: "Guías y metodología" },
 ];
 
 function stripAccents(input: string): string {

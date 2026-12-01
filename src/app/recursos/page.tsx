@@ -26,7 +26,7 @@ const SECTION_CONFIG: Record<
   {
     sectionClassName: string;
     containerClassName: string;
-    title: string;
+    title?: string;
     description: string;
   }
 > = {
@@ -47,7 +47,6 @@ const SECTION_CONFIG: Record<
   formacion: {
     sectionClassName: "section-cream",
     containerClassName: `${styles.sectionContainer} ${styles.sectionContainerLast}`,
-    title: "Recursos para la formación",
     description:
       "Manuales, guías metodológicas e instrumentos para docentes, facilitadores/as e investigadores/as.",
   },
@@ -112,7 +111,7 @@ export default function RecursosPage() {
               Recursos y materiales <span>de apoyo</span>
             </h1>
             <p className={styles.heroDesc}>
-              Herramientas para la prevención, orientación y formación en Violencia Basada en
+              Herramientas de prevención, orientación y consulta sobre violencia basada en
               Género (VBG). Todos los materiales son de acceso libre mediante enlace externo.
             </p>
 
@@ -149,7 +148,7 @@ export default function RecursosPage() {
         </div>
       </section>
 
-      {(["prevencion", "orientacion", "formacion"] as const).map((categoryId) => {
+      {categories.map(({ id: categoryId, label }) => {
         const config = SECTION_CONFIG[categoryId];
         const docs = resourcesByCategory[categoryId];
         return (
@@ -158,7 +157,7 @@ export default function RecursosPage() {
             id={categoryId}
             sectionClassName={config.sectionClassName}
             containerClassName={config.containerClassName}
-            title={config.title}
+            title={config.title ?? label}
             description={config.description}
             docs={docs}
           />
